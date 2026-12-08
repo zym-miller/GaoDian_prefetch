@@ -374,11 +374,9 @@ uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr,
       outstanding[hash(line) % outstanding.size()] =
           static_cast<uint32_t>(line + 1);
     shadow_insert(line);
-    refresh(set, line);
     stream(line, ip.to<uint64_t>());
     if (type == access_type::LOAD) {
       learn_and_predict(line, ip.to<uint64_t>(), set);
-      spatial(line, ip.to<uint64_t>(), !hit);
     }
   }
   return nano_feedback::tag_l2_response(
