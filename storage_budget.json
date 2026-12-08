@@ -1,16 +1,212 @@
 {
   "L1D": {
-    "tables": [],
-    "total_bytes": 0
+    "tables": [
+      {
+        "name": "history",
+        "entries": 512,
+        "bits_per_entry": 56
+      },
+      {
+        "name": "heads",
+        "entries": 64,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "rows",
+        "entries": 32,
+        "bits_per_entry": 424
+      },
+      {
+        "name": "resident",
+        "entries": 768,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "pending",
+        "entries": 16,
+        "bits_per_entry": 160
+      },
+      {
+        "name": "pages",
+        "entries": 16,
+        "bits_per_entry": 128
+      },
+      {
+        "name": "load_stream",
+        "entries": 1,
+        "bits_per_entry": 128
+      },
+      {
+        "name": "store_stream",
+        "entries": 1,
+        "bits_per_entry": 128
+      },
+      {
+        "name": "pc_streams",
+        "entries": 32,
+        "bits_per_entry": 128
+      },
+      {
+        "name": "recent",
+        "entries": 32,
+        "bits_per_entry": 64
+      },
+      {
+        "name": "attempts",
+        "entries": 2,
+        "bits_per_entry": 32
+      },
+      {
+        "name": "good",
+        "entries": 2,
+        "bits_per_entry": 32
+      },
+      {
+        "name": "control_counters_and_abi_padding",
+        "entries": 1,
+        "bits_per_entry": 640
+      }
+    ],
+    "total_bytes": 7584
   },
   "L2C": {
     "tables": [
-      {"name": "ip_stride_tracker", "entries": 256, "bits_per_entry": 64}
+      {
+        "name": "weights",
+        "entries": 2880,
+        "bits_per_entry": 16
+      },
+      {
+        "name": "actions",
+        "entries": 64,
+        "bits_per_entry": 160
+      },
+      {
+        "name": "pages",
+        "entries": 32,
+        "bits_per_entry": 160
+      },
+      {
+        "name": "streams",
+        "entries": 64,
+        "bits_per_entry": 256
+      },
+      {
+        "name": "pending",
+        "entries": 64,
+        "bits_per_entry": 64
+      },
+      {
+        "name": "predictors",
+        "entries": 64,
+        "bits_per_entry": 128
+      },
+      {
+        "name": "active",
+        "entries": 32,
+        "bits_per_entry": 128
+      },
+      {
+        "name": "offset_patterns",
+        "entries": 128,
+        "bits_per_entry": 64
+      },
+      {
+        "name": "pc_patterns",
+        "entries": 128,
+        "bits_per_entry": 64
+      },
+      {
+        "name": "neighbours",
+        "entries": 32,
+        "bits_per_entry": 192
+      },
+      {
+        "name": "last_misses",
+        "entries": 8,
+        "bits_per_entry": 96
+      },
+      {
+        "name": "shadow",
+        "entries": 512,
+        "bits_per_entry": 16
+      },
+      {
+        "name": "shadow_rr",
+        "entries": 128,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "ghosts",
+        "entries": 128,
+        "bits_per_entry": 32
+      },
+      {
+        "name": "outstanding",
+        "entries": 128,
+        "bits_per_entry": 32
+      },
+      {
+        "name": "issued_tags",
+        "entries": 128,
+        "bits_per_entry": 32
+      },
+      {
+        "name": "suspected",
+        "entries": 64,
+        "bits_per_entry": 32
+      },
+      {
+        "name": "ptes",
+        "entries": 2048,
+        "bits_per_entry": 32
+      },
+      {
+        "name": "control_counters_and_abi_padding",
+        "entries": 1,
+        "bits_per_entry": 832
+      }
     ],
-    "total_bytes": 2048
+    "total_bytes": 25928
   },
   "LLC": {
-    "tables": [],
-    "total_bytes": 0
+    "tables": [
+      {
+        "name": "table",
+        "entries": 2816,
+        "bits_per_entry": 43
+      },
+      {
+        "name": "replacement",
+        "entries": 256,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "presence",
+        "entries": 1024,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "accuracy_tags",
+        "entries": 256,
+        "bits_per_entry": 16
+      },
+      {
+        "name": "cores",
+        "entries": 4,
+        "bits_per_entry": 4544
+      },
+      {
+        "name": "pin_storage",
+        "entries": 16384,
+        "bits_per_entry": 21
+      },
+      {
+        "name": "control_counters_and_abi_padding",
+        "entries": 1,
+        "bits_per_entry": 448
+      }
+    ],
+    "total_bytes": 62264
   }
 }

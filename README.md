@@ -1,25 +1,33 @@
-# LabPref Co-Design Starter Kit (Prefetcher + Replacement)
+# LabPref 课程提交版
 
-## Directory Layout
-Submit a `.zip` (<= 5 MB) containing:
-- `submission.json`: prefetcher levels (`student_l1d`, `student_l2c`, `student_llc`, or `no`) with `prefetch_activate`, and optional `replacements` (`default` or `student_repl_l1d`, `student_repl_l2c`, `student_repl_llc`).
-- `storage_budget.json`: explicit table-by-table hardware storage breakdown per level (if you enable `student_repl_llc`, declare its 4C LLC `16384 * 12 = 196608` x 2-bit RRPV table = `49152` B).
-- `l1d/`, `l2c/`, `llc/`: source directories for enabled student prefetchers (`student_<level>.{h,cc}`).
-- `repl_l1d/`, `repl_l2c/`, `repl_llc/`: optional source directories for enabled student replacements (`student_repl_<level>.{h,cc}`; see `repl_llc/` for a Prefetch-Aware SRRIP example).
+基于当前 balanced Nano 重建版适配。ZIP 根目录包含 submission.json、storage_budget.json 和三个实现目录。队伍名暂用 starter_team，平台创建队伍后可按实际名称修改。
 
-## Hard Storage Budgets (Prefetcher + Custom Replacement Combined)
-- **L1D**: <= 8 KB (8,192 B) per core
-- **L2C**: <= 32 KB (32,768 B) per core
-- **LLC**: <= 64 KB (65,536 B) shared
-- Built-in `"default"` replacements (`lru` at L1D/L2C, `drrip` at LLC) consume 0 student budget.
+## 适配
 
-## Allowed API Surface & Replacement Semantics
-- **Prefetcher**: inherit from `champsim::modules::prefetcher` (`using prefetcher::prefetcher;`), `prefetch_line(pf_addr, fill_this_level, metadata)`, `get_dram_bw()`, `get_retired_insts(cpu_id)`. Note: `prefetcher_cache_operate`'s return value goes to `response_type` on hits (it does not mutate resident `block.pf_metadata`); only `prefetcher_cache_fill`'s return value writes `pf_metadata` into the filled block.
-- **Replacement**: inherit from `champsim::modules::replacement` (`using replacement::replacement;`), `intern_->get_num_sets()`, `intern_->get_num_ways()`, `get_set_sample_category(set)`, `get_set_sample_rate()` (returns `8` for `NUM_SET >= 64`, i.e., L1D/L2C/LLC), `get_num_sampled_sets()`, plus co-design fields `current_set[way].prefetch` and `current_set[way].pf_metadata` (`"msl/fwcounter.h"` is also whitelisted).
-- **Execution Order & Bypass Constraint**:
-  - Always implement **`replacement_cache_fill`** for misses/fills (if omitted, ChampSim suppresses `!hit` calls to `update_replacement_state`).
-  - On fills, `prefetcher_cache_fill` runs before `replacement_cache_fill`, which runs before `fill_block` writes `prefetch` (`mshr.prefetch_from_this`, true only for prefetches issued by *this* level — not upper-level L2C prefetches arriving at LLC, though `replacement_cache_fill` sees `type == access_type::PREFETCH` and `pf_metadata` forwards) and `pf_metadata` into the filled block.
-  - When `replacement_cache_fill` is defined, `update_replacement_state` is invoked on cache lookup (`hit == true` and `0 <= way < get_num_ways()` on hits; `hit == false` and `way == get_num_ways()` on misses, so always guard `hit` before indexing per-way state).
-  - In `find_victim`, return a way in `[0, get_num_ways() - 1]` or `get_num_ways()` to signal cache bypass; bypass (`get_num_ways()`) is **forbidden on `access_type::WRITE`** (triggers an assertion failure).
-- **Safe cache state**: `intern_->get_mshr_occupancy_ratio()`, `get_rq_occupancy_ratio()`, `get_wq_occupancy_ratio()`, `get_pq_occupancy_ratio()`, `intern_->cpu`, `intern_->NAME`, `intern_->current_time.time_since_epoch() / intern_->clock_period`.
-- Direct access to `intern_->block`, `intern_->MSHR`, `intern_->sim_stats`, `intern_->roi_stats`, latencies, or external files/syscalls is forbidden and enforced at compile-time, link-time, and seccomp runtime.
+L1D 使用课程固定的物理地址模式，历史表缩为 512 项、delta 行表 32 项，并减少未完成请求与近期预测记录。L2 缩小 Q 表、动作记录、空间历史及影子采样表，每组最多保留一个页表行候选。LLC 关联表缩为 256 组乘 11 路，慢核保护使用单独的 21 bit 压缩记录。原 balanced 代码保留在原项目中。
+
+三级默认替换策略沿用平台配置。各层目录均附带本地 nano_feedback.h，使用请求元数据传递反馈。代码使用 get_num_sets() 查询几何。
+
+## 存储
+
+声明按本地 C++ 完整对象字节数保守计费，包含全部成员状态、控制计数器及 ABI 对齐开销。
+
+| 层级 | 声明字节 | 课程上限 |
+|---|---:|---:|
+| L1D | 7584 | 8192 |
+| L2C | 25928 | 32768 |
+| LLC | 62264 | 65536 |
+
+各源码末尾包含对象大小 static_assert。状态表均为固定大小，无动态堆分配。
+
+## 本地验证
+
+单核高带宽、单核限带宽、四核均编译成功。此前未加同页保护的版本在单核高带宽 GCC 独立窗口的 IPC 约为 1.298，该数值不代表本修正版。四核混合使用 GCC、MCF、LBM、GCC，预热 100K、测量 300K 正常完成。物理地址模式及较小预算下的结果需要重新评测，原 DPC4 balanced 的性能数值不适用于本提交版。
+
+本地 DPC4 框架缺少课程文档的 get_num_sets()/get_num_ways()，验证副本仅为这两个函数增加返回几何常量的兼容实现。该框架修改不在提交包中。本地验证不能代替平台的符号白名单、静态审计和 Linux 沙箱评测，尚未上传平台。
+
+## 物理页保护与默认替换策略
+
+本版在 L1 issue() 中拒绝跨 4 KiB 物理页的预取目标。状态表大小不变。submission.json 的三个 replacements.module 均为 default，平台对应 L1D LRU、L2C LRU、LLC DRRIP。内置策略由平台编译，无需附加 repl_* 源码，不占学生预算。
+
+本版三种配置重新编译通过，并运行 100K 预热、300K 测量的 GCC 单核高带宽、单核低带宽及四核短测试。完整平台沙箱及符号审计尚未验证。
