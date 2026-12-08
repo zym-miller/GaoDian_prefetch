@@ -1,0 +1,26 @@
+{
+  "team_name": "starter_team",
+  "prefetchers": {
+    "L1D": {
+      "module": "no"
+    },
+    "L2C": {
+      "module": "student_l2c",
+      "prefetch_activate": ["LOAD", "PREFETCH"]
+    },
+    "LLC": {
+      "module": "no"
+    }
+  },
+  "replacements": {
+    "L1D": {
+      "module": "default"
+    },
+    "L2C": {
+      "module": "default"
+    },
+    "LLC": {
+      "module": "default"
+    }
+  }
+}

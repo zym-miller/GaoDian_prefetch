@@ -1,0 +1,16 @@
+{
+  "L1D": {
+    "tables": [],
+    "total_bytes": 0
+  },
+  "L2C": {
+    "tables": [
+      {"name": "ip_stride_tracker", "entries": 256, "bits_per_entry": 64}
+    ],
+    "total_bytes": 2048
+  },
+  "LLC": {
+    "tables": [],
+    "total_bytes": 0
+  }
+}
