@@ -158,9 +158,8 @@ void student_l2c::learn_and_predict(uint64_t line, uint64_t pc, unsigned set) {
       old.predicted = static_cast<uint32_t>(dest + 1);
   }
 }
-void student_l2c::stream(uint64_t line, uint64_t pc) {
+void student_l2c::stream(uint64_t line, uint64_t pc, bool demand) {
   constexpr int depth = 1;
-  const int degree = regular_window ? 32 : 16;
   constexpr int radius = 12;
   const uint64_t page = line >> 6;
   const int offset = static_cast<int>(line & 63);
@@ -168,34 +167,76 @@ void student_l2c::stream(uint64_t line, uint64_t pc) {
   auto &entry = streams[slot];
   auto &direction = predictors[hash(pc) % predictors.size()];
   const auto distance = static_cast<int64_t>(line) - static_cast<int64_t>(direction.line);
-  if (distance != 0 && std::abs(distance) <= radius)
+  if (demand && distance != 0 && std::abs(distance) <= radius)
     direction.confidence = std::clamp(direction.confidence + (distance > 0 ? 1 : -1), -8, 8);
-  direction.line = line;
+  if (demand) direction.line = line;
   const bool fresh = !entry.valid || entry.page != page;
   if (fresh) {
     pending[slot] = 0;
     active_streams &= ~(uint64_t{1} << slot);
-    entry = {page, 0, offset, 0, true};
-    if (std::abs(direction.confidence) >= 4)
+    entry = {};
+    entry.page = page;
+    entry.previous = static_cast<uint8_t>(offset);
+    entry.valid = true;
+    if (demand && std::abs(direction.confidence) >= 4)
       entry.direction = direction.confidence > 0 ? 1 : -1;
     if (regular_window && high_miss_rate && entry.direction == 0 && (offset < 16 || offset > 47))
       entry.direction = offset < 16 ? 1 : -1;
-    if (entry.direction == 0)
-      return;
+  }
+  const uint64_t observed = uint64_t{1} << offset;
+  if (demand && !(entry.demands & observed)) {
+    // Only a new demand may credit the predictions made by earlier requests.
+    if (entry.probes & observed)
+      entry.trust = static_cast<int8_t>(std::min(7, entry.trust + 2));
+    else if (entry.probes)
+      entry.trust = static_cast<int8_t>(std::max(-4, entry.trust - 1));
+    entry.demands |= observed;
+    entry.probes &= ~observed;
+    entry.nprobes = 0;
   }
   const int delta = offset - entry.previous;
-  entry.previous = offset;
+  entry.previous = static_cast<uint8_t>(offset);
   if (delta == 0 && !fresh)
     return;
   if (delta != 0 && std::abs(delta) <= radius)
-    entry.direction = std::clamp(entry.direction + (delta > 0 ? 1 : -1), -6, 6);
+    entry.direction = static_cast<int8_t>(std::clamp(entry.direction + (delta > 0 ? 1 : -1), -6, 6));
   if (entry.direction == 0)
     return;
   const int sign = entry.direction > 0 ? 1 : -1;
+  // Rehearse two forward offsets without generating memory traffic. Limit the
+  // amount of unverified history one stream of upper-level requests can build.
+  if (entry.nprobes >= 6) {
+    entry.probes = 0;
+    entry.nprobes = 0;
+  }
+  ++entry.nprobes;
+  for (int step = 1; step <= 2; ++step) {
+    const int next = offset + sign * step;
+    if (next >= 0 && next < 64)
+      entry.probes |= uint64_t{1} << next;
+  }
+  const bool productive = demand_credit && demand_credit + upper_credit / 2 >= 2 * wasted_credit + 2;
+  const bool wasteful = wasted_credit >= 3 && wasted_credit > demand_credit;
+  // Real demands establish whether this cache's spatial fills are paying off.
+  // Sparse pages remain on probation if the shared signal is inconclusive.
+  if (!demand && entry.trust <= 0 && !productive)
+    return;
+  const bool wide = productive && entry.trust >= 4 && __builtin_popcountll(entry.demands) >= 4;
+  const int degree = wide ? (regular_window ? 12 : 8) :
+      (wasteful && entry.trust <= 0 ? 1 : (regular_window ? 4 : 2));
   if (regular_window && high_miss_rate) {
     // An L1 lookahead may first touch the middle of a new page. Also
     // retrieve the lines between that address and the stream's leading edge.
-    pending[slot] = ~entry.issued & ~(uint64_t{1} << offset);
+    uint64_t candidates = ~entry.issued & ~(uint64_t{1} << offset);
+    pending[slot] = 0;
+    for (int count = 0; count < degree && candidates; ++count) {
+      const unsigned target = sign > 0
+          ? static_cast<unsigned>(__builtin_ctzll(candidates))
+          : 63u - static_cast<unsigned>(__builtin_clzll(candidates));
+      const uint64_t bit = uint64_t{1} << target;
+      pending[slot] |= bit;
+      candidates &= ~bit;
+    }
     if (pending[slot])
       active_streams |= uint64_t{1} << slot;
     else
@@ -256,7 +297,7 @@ void student_l2c::spatial(uint64_t line, uint64_t pc, bool miss) {
     return;
   for (auto &prev : last_misses) {
     int64_t d = static_cast<int64_t>(line) - prev.line;
-    if (!prev.valid || !d || d < -4 || d > 4)
+    if (!prev.valid || (line >> 6) != (prev.line >> 6) || !d || d < -4 || d > 4)
       continue;
     unsigned k = static_cast<unsigned>(d < 0 ? d + 4 : d + 3);
     auto &n = neighbours[prev.pc % neighbours.size()];
@@ -276,7 +317,8 @@ void student_l2c::spatial(uint64_t line, uint64_t pc, bool miss) {
       int64_t dest =
           static_cast<int64_t>(line) +
           (k < 4 ? static_cast<int>(k) - 4 : static_cast<int>(k) - 3);
-      if (dest > 0)
+      // Relative neighbors must stay within the originating physical page.
+      if (dest > 0 && (static_cast<uint64_t>(dest) >> 6) == (line >> 6))
         issue(static_cast<uint64_t>(dest), 2);
     }
   if (++n.demand >= 128) {
@@ -337,6 +379,20 @@ uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr,
     --regular_window;
   metadata &= ~nano_feedback::regular_stream;
   if (type == access_type::LOAD || type == access_type::PREFETCH) {
+    const uint32_t sample = hash(line);
+    if (useful && !(sample & 31)) {
+      auto &receipt = spatial_resident[(sample >> 5) % spatial_resident.size()];
+      if (receipt == static_cast<uint32_t>(line + 1)) {
+        if (type == access_type::LOAD) ++demand_credit;
+        else ++upper_credit;
+        receipt = 0;
+      }
+    }
+    if (demand_credit + upper_credit + wasted_credit >= 64) {
+      demand_credit /= 2;
+      upper_credit /= 2;
+      wasted_credit /= 2;
+    }
     if (++accesses % 1024 == 0) {
       harm /= 2;
       good /= 2;
@@ -375,7 +431,7 @@ uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr,
           static_cast<uint32_t>(line + 1);
     shadow_insert(line);
     refresh(set, line);
-    stream(line, ip.to<uint64_t>());
+    stream(line, ip.to<uint64_t>(), type == access_type::LOAD);
     if (type == access_type::LOAD) {
       learn_and_predict(line, ip.to<uint64_t>(), set);
       spatial(line, ip.to<uint64_t>(), !hit);
@@ -384,11 +440,35 @@ uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr,
   return nano_feedback::tag_l2_response(
       metadata, harm >= 8 && 10 * harm > 9 * std::max(1u, good), backoff);
 }
-uint32_t student_l2c::prefetcher_cache_fill(champsim::address addr, long set, long,
+uint32_t student_l2c::prefetcher_cache_fill(champsim::address addr, long set, long way,
                                         uint8_t pf, champsim::address evicted,
                                         uint32_t metadata) {
   nano_feedback::backoff_from_llc(metadata, backoff);
   auto line = addr.to<uint64_t>() >> 6, victim = evicted.to<uint64_t>() >> 6;
+  // A bypassed upper-level prefetch still returns data, but installs no L2 line.
+  if (way < 0 || way >= intern_->get_num_ways()) {
+    auto &request = outstanding[hash(line) % outstanding.size()];
+    auto &prediction = issued_tags[hash(line) % issued_tags.size()];
+    if (request == line + 1)
+      request = 0;
+    if (prediction == line + 1)
+      prediction = 0;
+    return nano_feedback::tag_l2_response(
+        metadata, harm >= 8 && 10 * harm > 9 * std::max(1u, good), backoff);
+  }
+  if (victim) {
+    const uint32_t sample = hash(victim);
+    if (!(sample & 31)) {
+      auto &receipt = spatial_resident[(sample >> 5) % spatial_resident.size()];
+      if (receipt == static_cast<uint32_t>(victim + 1)) {
+        ++wasted_credit;
+        receipt = 0;
+      }
+    }
+  }
+  const uint32_t sample = hash(line);
+  if (pf && (metadata & 15) == 2 && !(sample & 31))
+    spatial_resident[(sample >> 5) % spatial_resident.size()] = static_cast<uint32_t>(line + 1);
   auto &obs = outstanding[hash(line) % outstanding.size()];
   auto &issued = issued_tags[hash(line) % issued_tags.size()];
   bool own = issued == line + 1;

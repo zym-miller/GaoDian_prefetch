@@ -89,7 +89,7 @@
       {
         "name": "streams",
         "entries": 64,
-        "bits_per_entry": 256
+        "bits_per_entry": 320
       },
       {
         "name": "pending",
@@ -162,12 +162,32 @@
         "bits_per_entry": 32
       },
       {
+        "name": "spatial_resident",
+        "entries": 256,
+        "bits_per_entry": 32
+      },
+      {
+        "name": "sample_feedback_counters",
+        "entries": 3,
+        "bits_per_entry": 16
+      },
+      {
+        "name": "repl_referenced",
+        "entries": 2048,
+        "bits_per_entry": 16
+      },
+      {
+        "name": "repl_hands",
+        "entries": 2048,
+        "bits_per_entry": 4
+      },
+      {
         "name": "control_counters_and_abi_padding",
         "entries": 1,
-        "bits_per_entry": 832
+        "bits_per_entry": 912
       }
     ],
-    "total_bytes": 25928
+    "total_bytes": 32600
   },
   "LLC": {
     "tables": [

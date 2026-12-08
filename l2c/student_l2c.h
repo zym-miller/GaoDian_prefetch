@@ -40,8 +40,9 @@ private:
   struct StreamPage {
     uint64_t page = 0;
     uint64_t issued = 0;
-    int previous = 0;
-    int direction = 0;
+    uint64_t demands = 0, probes = 0;
+    uint8_t previous = 0, nprobes = 0;
+    int8_t direction = 0, trust = 0;
     bool valid = false;
   };
   std::array<StreamPage, 64> streams{};
@@ -52,12 +53,16 @@ private:
   // Remaining demand loads for which an L1 stream hint stays active.
   uint8_t regular_window = 0;
   unsigned cursor = 0;
+  // Sample resident L2 spatial-prefetch fills. Keep actual demand confirmations,
+  // transfers to upper caches, and unused evictions separate.
+  std::array<uint32_t, 256> spatial_resident{};
+  uint16_t demand_credit = 0, upper_credit = 0, wasted_credit = 0;
   struct Direction {
     uint64_t line = 0;
     int confidence = 0;
   };
   std::array<Direction, 64> predictors{};
-  void stream(uint64_t line, uint64_t pc);
+  void stream(uint64_t line, uint64_t pc, bool demand);
   unsigned head = 0;
   uint32_t rng = 200;
   struct Active {

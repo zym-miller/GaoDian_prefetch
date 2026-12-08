@@ -28,7 +28,7 @@
       "module": "default"
     },
     "L2C": {
-      "module": "default"
+      "module": "student_repl_l2c"
     },
     "LLC": {
       "module": "default"
