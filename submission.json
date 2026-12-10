@@ -1,26 +1,22 @@
 {
-  "team_name": "starter_team",
+  "team_name": "Nano",
   "prefetchers": {
     "L1D": {
       "module": "student_l1d",
       "prefetch_activate": [
-        "LOAD",
-        "PREFETCH"
+        "LOAD"
       ]
     },
     "L2C": {
       "module": "student_l2c",
       "prefetch_activate": [
         "LOAD",
+        "RFO",
         "PREFETCH"
       ]
     },
     "LLC": {
-      "module": "student_llc",
-      "prefetch_activate": [
-        "LOAD",
-        "PREFETCH"
-      ]
+      "module": "no"
     }
   },
   "replacements": {
@@ -31,7 +27,7 @@
       "module": "default"
     },
     "LLC": {
-      "module": "default"
+      "module": "student_repl_llc"
     }
   }
 }

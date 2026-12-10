@@ -1,60 +1,29 @@
-#ifndef STUDENT_REPL_LLC_H
-#define STUDENT_REPL_LLC_H
+#pragma once
 
-/*
- * Prefetch-Aware SRRIP replacement policy example for LLC.
- *
- * To enable this module in your submission:
- * 1. In submission.json, set:
- *      "replacements": {
- *        "L1D": { "module": "default" },
- *        "L2C": { "module": "default" },
- *        "LLC": { "module": "student_repl_llc" }
- *      }
- * 2. In storage_budget.json, declare the LLC RRPV table (combined with any LLC prefetcher <= 65536 B):
- *      "LLC": {
- *        "tables": [
- *          { "name": "llc_rrpv", "entries": 196608, "bits_per_entry": 2 }
- *        ],
- *        "total_bytes": 49152
- *      }
- *    (4C LLC has 16384 sets * 12 ways = 196608 lines; 2 bits/line = 49152 B.)
- */
-
-#include <cstdint>
-#include <vector>
-
-#include "champsim.h"
 #include "modules.h"
+#include <array>
+#include <cstdint>
 
-class student_repl_llc : public champsim::modules::replacement
-{
+class student_repl_llc : public champsim::modules::replacement {
 public:
   using replacement::replacement;
-
-  static constexpr uint8_t kMaxRRPV = 3;
-
-  void initialize_replacement();
-  long find_victim(uint32_t triggering_cpu, uint64_t instr_id, long set,
-                   const champsim::cache_block* current_set, champsim::address ip,
-                   champsim::address full_addr, access_type type);
-  void replacement_cache_fill(uint32_t triggering_cpu, long set, long way,
-                              champsim::address full_addr, champsim::address ip,
-                              champsim::address victim_addr, access_type type);
-  void update_replacement_state(uint32_t triggering_cpu, long set, long way,
-                                champsim::address full_addr, champsim::address ip,
-                                champsim::address victim_addr, access_type type,
-                                uint8_t hit);
-  void replacement_final_stats();
+  long find_victim(uint32_t, uint64_t, long set, const champsim::cache_block* blocks,
+                   champsim::address, champsim::address, access_type type);
+  void replacement_cache_fill(uint32_t cpu, long set, long way, champsim::address, champsim::address,
+                              champsim::address, access_type type);
+  void update_replacement_state(uint32_t, long set, long way, champsim::address, champsim::address,
+                                champsim::address, access_type type, uint8_t hit);
 
 private:
-  uint32_t num_sets_ = 0;
-  uint32_t num_ways_ = 0;
-  std::vector<uint8_t> rrpv_packed_{};
-
-  void ensure_initialized();
-  uint8_t get_rrpv(long set, long way) const;
-  void set_rrpv(long set, long way, uint8_t val);
+  static constexpr long ways = 12;
+  // Four 2-bit re-reference predictions per byte. An unused way starts at age 3.
+  struct Ages {
+    std::array<uint8_t, 3> packed{255,255,255};
+    unsigned get(unsigned way) const;
+    void put(unsigned way, unsigned value);
+  };
+  std::array<Ages, 16384> sets{};
+  std::array<unsigned short, 4> selector{512,512,512,512};
+  unsigned insert_count = 0;
+  unsigned demand_age(uint32_t cpu, long set);
 };
-
-#endif
