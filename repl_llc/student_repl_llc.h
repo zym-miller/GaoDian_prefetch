@@ -25,5 +25,10 @@ private:
   std::array<Ages, 16384> sets{};
   std::array<unsigned short, 4> selector{512,512,512,512};
   unsigned insert_count = 0;
+  // Recent LLC hits saved a read from DRAM or absorbed an upper-level writeback.
+  uint8_t hits = 0;
+  uint8_t write_hits = 0;
+  bool favor_dirty() const { return hits >= 16 && 2 * write_hits >= hits; }
+  void observe_hit(access_type type);
   unsigned demand_age(uint32_t cpu, long set);
 };

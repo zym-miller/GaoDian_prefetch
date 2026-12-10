@@ -18,19 +18,40 @@ unsigned nearest(uint64_t mask, unsigned offset)
   const unsigned right = unsigned(__builtin_ctzll(above));
   return offset - left < right - offset ? left : right;
 }
+// Shift only within the mask. Clipped relative offsets cannot wrap around the page.
+uint64_t shift_mask(uint64_t mask, int shift)
+{
+  return shift >= 0 ? mask << shift : mask >> -shift;
+}
 }
 
-void student_l2c::begin_visit(Page& page, uint64_t number, uint64_t signature)
+void student_l2c::Pattern::train(uint64_t key, uint64_t seen)
 {
-  if (page.demanded != 0) {
-    auto& record = history[fold(page.signature) % history.size()];
-    const bool matches = record.signature == page.signature;
-    const uint64_t previous = matches ? record.latest : 0;
-    const uint64_t older = matches ? record.preceding : 0;
-    const uint64_t corroborated = page.demanded & (previous | older);
-    record = {page.signature, page.demanded, previous, corroborated};
+  if (tag != key) {
+    *this = {key, seen, 0};
+    return;
   }
-  page = {number, signature, 0, 0};
+  // Carry when increasing from an odd value, borrow when decreasing from an even one.
+  const uint64_t up = seen & ~(high & low);
+  const uint64_t down = ~seen & (high | low);
+  high ^= (up & low) | (down & ~low);
+  low ^= up | down;
+}
+
+void student_l2c::retire(const Page& page)
+{
+  exact[fold(page.key()) % exact.size()].train(page.key(), page.demanded);
+  // Position 32 represents the first demand. Adjacent starts can share a relative footprint.
+  auto& fallback = relative[fold(page.pc) % relative.size()];
+  fallback.train(page.pc, shift_mask(page.demanded, 32 - int(page.first)));
+
+  // Evaluate completed page visits: every accepted L2 target contributes at most once.
+  if (tested >= 64 && page.issued != 0) {
+    tested /= 2;
+    consumed /= 2;
+  }
+  tested += unsigned(__builtin_popcountll(page.issued));
+  consumed += unsigned(__builtin_popcountll(page.demanded & page.issued));
 }
 
 uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr, champsim::address ip,
@@ -41,46 +62,54 @@ uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr, champsim:
   const unsigned offset = unsigned(line % lines_per_page);
   const uint64_t bit = uint64_t{1} << offset;
   auto& page = active[fold(number) % active.size()];
-
-  // Seeing an upstream prefetch can suppress a duplicate. It cannot start or train a visit.
-  if (type == access_type::PREFETCH) {
-    if (page.number == number && page.demanded != 0)
-      page.prefetched |= bit;
+  // Upper-level prefetches and write allocations can claim a target. Only LOAD trains the read footprint.
+  if (type == access_type::PREFETCH || type == access_type::RFO) {
+    if (page.demanded && page.number == number) page.claimed_elsewhere |= bit;
     return metadata;
   }
-  if (type != access_type::LOAD && type != access_type::RFO)
+  if (type != access_type::LOAD)
     return metadata;
-
-  if (page.demanded == 0 || page.number != number) {
-    const uint64_t signature = ip.to<uint64_t>() ^ (uint64_t(offset) * (lines_per_page + 1));
-    begin_visit(page, number, signature);
+  if (!page.demanded || page.number != number) {
+    if (page.demanded) retire(page);
+    page = {number, ip.to<uint64_t>(), 0, 0, 0, offset};
   }
   page.demanded |= bit;
-  if ((hit && !useful) || (page.demanded & (page.demanded - 1)) == 0)
-    return metadata;
+  if (hit && !useful) return metadata;
 
   const unsigned bw = get_dram_bw();
-  if (bw >= 12 || intern_->get_mshr_occupancy_ratio() >= 0.5)
-    return metadata;
-  const auto& record = history[fold(page.signature) % history.size()];
-  if (record.signature != page.signature)
-    return metadata;
-
-  // Under pressure the last two completed visits must agree.
-  const uint64_t predicted = (bw < 8) ? record.corroborated : (record.latest & record.preceding);
-  if (!(predicted & bit)) return metadata;
-  uint64_t candidates = predicted & ~(page.demanded | page.prefetched);
-  const unsigned degree = bw < 8 ? 2 : 1;
-  for (unsigned i = 0; i < degree && candidates != 0; ++i) {
+  if (bw >= 12 || intern_->get_mshr_occupancy_ratio() >= 0.5) return metadata;
+  const bool cautious = tested >= 32 && 2 * consumed < tested;
+  const bool confirmed = (page.demanded & (page.demanded - 1)) != 0;
+  const auto& record = exact[fold(page.key()) % exact.size()];
+  const uint64_t unavailable = page.demanded | page.claimed_elsewhere | page.issued;
+  uint64_t candidates = 0;
+  unsigned degree = 1;
+  if (record.tag == page.key()) {
+    // With no confirming access, probe only a saturated offset and only on a quiet bus.
+    const bool strict = cautious || !confirmed;
+    const uint64_t pattern = strict ? record.high & record.low : record.high;
+    if ((pattern & bit) && (confirmed || (!cautious && bw < 8))) {
+      candidates = pattern & ~unavailable;
+      if (confirmed && !cautious && bw < 8) degree = 2;
+    }
+  }
+  if (!candidates && confirmed && !cautious && bw < 8) {
+    const auto& fallback = relative[fold(page.pc) % relative.size()];
+    const uint64_t pattern = shift_mask(fallback.high & fallback.low, int(page.first) - 32);
+    if (fallback.tag == page.pc && (pattern & bit)) {
+      candidates = pattern & ~unavailable;
+      degree = 1;
+    }
+  }
+  for (unsigned i = 0; i < degree && candidates; ++i) {
     const unsigned target = nearest(candidates, offset);
     const uint64_t target_line = number * lines_per_page + target;
-    if (!prefetch_line(champsim::address{target_line * line_bytes}, true, 0))
-      break;
+    if (!prefetch_line(champsim::address{target_line * line_bytes}, true, 0)) break;
     const uint64_t accepted = uint64_t{1} << target;
-    page.prefetched |= accepted;
+    page.issued |= accepted;
     candidates &= ~accepted;
   }
   return metadata;
 }
 
-static_assert(sizeof(student_l2c) <= 24584, "L2C storage declaration");
+static_assert(sizeof(student_l2c) <= 27664, "L2 storage declaration");

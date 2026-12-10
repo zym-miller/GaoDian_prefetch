@@ -92,12 +92,13 @@ uint32_t student_l1d::prefetcher_cache_operate(champsim::address addr, champsim:
   const int lead = std::min(horizon, room / std::abs(stream.step));
   if (lead == 0) return metadata;
 
-  // Keep the student_l1d advancing. With spare capacity, also close the nearest hole.
+  // Advance the far end of the stream. With spare capacity, also close the nearest hole.
   const int far = offset + lead * stream.step;
   if (!(page.unavailable & bit(far))) {
     if (!issue(page, far, fill_l1) || !spare)
       return metadata;
   }
+  if (!spare) return metadata;
   for (int k = 1; k < lead; ++k) {
     const int near = offset + k * stream.step;
     if (!(page.unavailable & bit(near))) {

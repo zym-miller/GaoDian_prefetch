@@ -22,22 +22,32 @@
   "L2C": {
     "tables": [
       {
-        "name": "active_demand_page",
+        "name": "active_page_including_padding",
         "entries": 256,
-        "bits_per_entry": 256
+        "bits_per_entry": 384
       },
       {
-        "name": "footprint_history",
+        "name": "tag_and_64_two_bit_counters",
         "entries": 512,
-        "bits_per_entry": 256
+        "bits_per_entry": 192
+      },
+      {
+        "name": "outcome_counters",
+        "entries": 2,
+        "bits_per_entry": 32
       },
       {
         "name": "base_cache_pointer",
         "entries": 1,
         "bits_per_entry": 64
+      },
+      {
+        "name": "pc_relative_footprints",
+        "entries": 128,
+        "bits_per_entry": 192
       }
     ],
-    "total_bytes": 24584
+    "total_bytes": 27664
   },
   "LLC": {
     "tables": [
@@ -57,9 +67,14 @@
         "bits_per_entry": 32
       },
       {
+        "name": "hit_window",
+        "entries": 2,
+        "bits_per_entry": 8
+      },
+      {
         "name": "base_cache_pointer_and_abi_padding",
         "entries": 1,
-        "bits_per_entry": 96
+        "bits_per_entry": 80
       }
     ],
     "total_bytes": 49176
