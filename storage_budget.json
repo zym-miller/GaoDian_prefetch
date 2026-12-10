@@ -22,35 +22,76 @@
   "L2C": {
     "tables": [
       {
-        "name": "four_way_activity_pages",
+        "name": "active_page",
         "entries": 256,
-        "bits_per_entry": 704
+        "bits_per_entry": 576
       },
       {
-        "name": "two_way_footprint_history",
+        "name": "region_history",
         "entries": 256,
         "bits_per_entry": 192
       },
       {
-        "name": "pc_stride_head",
+        "name": "stride_head",
         "entries": 64,
         "bits_per_entry": 256
       },
       {
-        "name": "round_robin_cursors",
+        "name": "set_cursors",
         "entries": 192,
         "bits_per_entry": 8
       },
       {
-        "name": "binding_stats_padding",
+        "name": "delta_conditioned_history",
+        "entries": 128,
+        "bits_per_entry": 192
+      },
+      {
+        "name": "bounded_jobs",
+        "entries": 8,
+        "bits_per_entry": 256
+      },
+      {
+        "name": "delta_recent",
+        "entries": 16,
+        "bits_per_entry": 64
+      },
+      {
+        "name": "binding_clock_stats_and_padding",
         "entries": 1,
-        "bits_per_entry": 640
+        "bits_per_entry": 896
       }
     ],
-    "total_bytes": 30992
+    "total_bytes": 30384
   },
   "LLC": {
-    "tables": [],
-    "total_bytes": 0
+    "tables": [
+      {
+        "name": "two_bit_rrpv_bytes",
+        "entries": 49152,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "two_fresh_ways_per_byte",
+        "entries": 8192,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "sampled_way_status",
+        "entries": 6144,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "core_source_scores",
+        "entries": 16,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "module_binding",
+        "entries": 1,
+        "bits_per_entry": 64
+      }
+    ],
+    "total_bytes": 63512
   }
 }

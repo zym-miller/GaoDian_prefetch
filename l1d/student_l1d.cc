@@ -130,7 +130,9 @@ uint32_t student_l1d::prefetcher_cache_operate(champsim::address addr, champsim:
     const uint64_t target=(line & ~uint64_t{63})+unsigned(pos);
     auto& tag=recent[hash(target)%recent.size()];
     if (tag==target+1) continue;
-    if (!prefetch_line(champsim::address{target<<6},true,0)) break;
+    const uint32_t hint=(regular ? (s.conf==3 ? 0xa1000000u : 0u) : 0xa2000000u)
+      | ((pc & 0xffffu)<<8) | unsigned((regular ? s.stride : offset)+64);
+    if (!prefetch_line(champsim::address{target<<6},true,hint)) break;
     tag=target+1;
     if (regular) receipts[hash(target)%receipts.size()]={target+1,pc,static_cast<uint16_t>(now),1};
     if (!intern_->warmup) ++(regular ? stream_issued : delta_issued);
