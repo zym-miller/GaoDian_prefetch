@@ -1,25 +1,26 @@
-# LabPref Co-Design Starter Kit (Prefetcher + Replacement)
+# DY Compass：需求证据驱动的精简版
 
-## Directory Layout
-Submit a `.zip` (<= 5 MB) containing:
-- `submission.json`: prefetcher levels (`student_l1d`, `student_l2c`, `student_llc`, or `no`) with `prefetch_activate`, and optional `replacements` (`default` or `student_repl_l1d`, `student_repl_l2c`, `student_repl_llc`).
-- `storage_budget.json`: explicit table-by-table hardware storage breakdown per level (if you enable `student_repl_llc`, declare its 4C LLC `16384 * 12 = 196608` x 2-bit RRPV table = `49152` B).
-- `l1d/`, `l2c/`, `llc/`: source directories for enabled student prefetchers (`student_<level>.{h,cc}`).
-- `repl_l1d/`, `repl_l2c/`, `repl_llc/`: optional source directories for enabled student replacements (`student_repl_<level>.{h,cc}`; see `repl_llc/` for a Prefetch-Aware SRRIP example).
+基于糕点队自己的 dy_v1。保留本队 L1 及时 delta 训练代码；重写 L1 选取和 L2 仲裁。没有纳入其他队伍的实现文件，也没有启用自定义 LLC 模块。这里的原创性指本队相对 dy_v1 的实现与组合区别，不是对文献或其他队伍的优先权主张。
 
-## Hard Storage Budgets (Prefetcher + Custom Replacement Combined)
-- **L1D**: <= 8 KB (8,192 B) per core
-- **L2C**: <= 32 KB (32,768 B) per core
-- **LLC**: <= 64 KB (65,536 B) shared
-- Built-in `"default"` replacements (`lru` at L1D/L2C, `drrip` at LLC) consume 0 student budget.
+## 一次访问的决策
 
-## Allowed API Surface & Replacement Semantics
-- **Prefetcher**: inherit from `champsim::modules::prefetcher` (`using prefetcher::prefetcher;`), `prefetch_line(pf_addr, fill_this_level, metadata)`, `get_dram_bw()`, `get_retired_insts(cpu_id)`. Note: `prefetcher_cache_operate`'s return value goes to `response_type` on hits (it does not mutate resident `block.pf_metadata`); only `prefetcher_cache_fill`'s return value writes `pf_metadata` into the filled block.
-- **Replacement**: inherit from `champsim::modules::replacement` (`using replacement::replacement;`), `intern_->get_num_sets()`, `intern_->get_num_ways()`, `get_set_sample_category(set)`, `get_set_sample_rate()` (returns `8` for `NUM_SET >= 64`, i.e., L1D/L2C/LLC), `get_num_sampled_sets()`, plus co-design fields `current_set[way].prefetch` and `current_set[way].pf_metadata` (`"msl/fwcounter.h"` is also whitelisted).
-- **Execution Order & Bypass Constraint**:
-  - Always implement **`replacement_cache_fill`** for misses/fills (if omitted, ChampSim suppresses `!hit` calls to `update_replacement_state`).
-  - On fills, `prefetcher_cache_fill` runs before `replacement_cache_fill`, which runs before `fill_block` writes `prefetch` (`mshr.prefetch_from_this`, true only for prefetches issued by *this* level — not upper-level L2C prefetches arriving at LLC, though `replacement_cache_fill` sees `type == access_type::PREFETCH` and `pf_metadata` forwards) and `pf_metadata` into the filled block.
-  - When `replacement_cache_fill` is defined, `update_replacement_state` is invoked on cache lookup (`hit == true` and `0 <= way < get_num_ways()` on hits; `hit == false` and `way == get_num_ways()` on misses, so always guard `hit` before indexing per-way state).
-  - In `find_victim`, return a way in `[0, get_num_ways() - 1]` or `get_num_ways()` to signal cache bypass; bypass (`get_num_ways()`) is **forbidden on `access_type::WRITE`** (triggers an assertion failure).
-- **Safe cache state**: `intern_->get_mshr_occupancy_ratio()`, `get_rq_occupancy_ratio()`, `get_wq_occupancy_ratio()`, `get_pq_occupancy_ratio()`, `intern_->cpu`, `intern_->NAME`, `intern_->current_time.time_since_epoch() / intern_->clock_period`.
-- Direct access to `intern_->block`, `intern_->MSHR`, `intern_->sim_stats`, `intern_->roi_stats`, latencies, or external files/syscalls is forbidden and enforced at compile-time, link-time, and seccomp runtime.
+1. L1 只在 LOAD 上决策。64 个 PC 步长槽以同一物理页的不同需求行作训练样本；观测到两个连续相等的非零行差后，才认作流。按实测回填延迟除以步进周期的向上取整，把前瞻夹在 1 至 4 个流步。跨页不发，不把边缘地址夹到页末。
+2. 若不是可信流，只在 miss 或有用预取命中时考虑原有及时 delta。沿用 dy 的回填延迟过滤历史：如果以前在该 PC 上发出 delta 来不及，不给该偏移投票。至少三次观测、两票且不少于一半后，只取权重最高的一项，不做倍数展开。L1 每次最多成功发一行，均请求填 L1；MSHR 占用达到 75% 不发。32 槽小表抑制近期重复目标，属于有界近似，不是完整驻留目录。
+3. L2 把“谁提出候选”和“是否允许发出”分开。只有 LOAD 推进步长/足迹历史；看到上层 PREFETCH，只在对应活动页已存在时标记 upper，不创建页记录，不训练也不发请求。RFO 不参与。没有后台发射器。
+4. 步长源按完整 PC 区分；同页两次一致行差后，从当前行生成最多 12 个同间距候选。目标必须在本页；跳过成功发射前沿之前的目标，前沿随实际接收的流目标前移。联合证据优先时可能跳过前沿内较近的弱目标。步长或页变更即重置前沿。
+5. 足迹源每个 4 KiB 活动页保存两段 2 KiB 区域的入口。历史键是首次需求 PC 的哈希和 5 位入口位置；只记录真实需求的位置，不把自己的请求当作训练证据。活动页被替换时，其有观测的区域写入历史。只有同键两代历史就绪，才在下一个区域开始时冻结快照：交集为强、并集去交集为弱。若本区域已观察到历史并集以外的位置，不再采用弱候选。直接映射表有冲突，短窗口和稀疏工作集可能学不起来。
+6. 两类候选在同一页坐标系里统一去掉已观察、已成功发出、已知上层已请求的位置。资源宽松（BW 指标 <11 且 MSHR <50%）给 4 个名额，其余非严重情形给 1 个且不考虑单次足迹，MSHR >=75% 则暂停发射但继续观察。优先级：共同提名、真实步长、重复足迹、兼容的弱足迹；档内优先离当前行最近，等距偏向高地址。压力下弱足迹不参与交叉投票。流内所有目标都在前进方向，所以近者优先推进。队列拒绝就停止本次尝试，不把失败记成已发。
+7. LLC 不发预取，不占学生状态；L1/L2 默认 LRU，LLC 默认 DRRIP。没有继承旧版的跨层退让、污染位、慢核 pin 或 steering。因而测试里混搭旧 LLC 时也不等于保留整套旧跨层协作。
+
+## 设计来源与区别
+
+- dy_v1：继承及时 delta 的训练核心、物理页边界、按入口记录区域足迹的思想；方向流变为数值步长流，删除 Pythia、疑似 PTE 刷新、邻居扩散、整页队列和 LLC 后继链。
+- luo：参考按延迟和步进速度估计提前量。但这里只在 L1 使用短前瞻，不用 L1 的投机 PC 输入替 L2 建立步长置信度。
+- LineScout：借鉴跨区域保留反复出现的位置、位图去重和压力预算。LineScout 本身也合并 stride 和 footprint，不能把“组合两者”称为本队首创。我们的区别是保留 dy 的 2 KiB 入口上下文、用 4 KiB 坐标对齐两个来源、共同提名单列优先级，并把弱证据能否参与和共享出口预算绑定。
+- 不按 benchmark 名、trace ID 或带宽配置名选策略。计数只在测量期记录，不参与控制。proposed 和 masked 是触发次数累计，不是唯一缓存行；issued 是预取入队成功数，不是 DRAM 实际读取数。紧、停计数是相应压力档的 LOAD 次数。
+
+## 存储与复现
+
+实际 ABI sizeof 为 L1D 7488 B、L2C 10832 B；LLC 0 B。声明包括统计、对齐和模块绑定，与课程上限 8192/32768/65536 B 分别对照。完整字节统计见 storage_budget.json。所有算法状态均为固定数组。
+
+项目根目录中的 run_dy_compass.py 在隔离的 WSL 临时副本中对照；check_dy_compass.py 测真实头文件对象大小及 L2 回调边界。原始日志在 local_sim_results。默认不上传，不宣称通过网站沙箱或 Hidden 验证。

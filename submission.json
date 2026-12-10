@@ -1,12 +1,18 @@
 {
-  "team_name": "starter_team",
+  "team_name": "糕点",
   "prefetchers": {
     "L1D": {
-      "module": "no"
+      "module": "student_l1d",
+      "prefetch_activate": [
+        "LOAD"
+      ]
     },
     "L2C": {
       "module": "student_l2c",
-      "prefetch_activate": ["LOAD", "PREFETCH"]
+      "prefetch_activate": [
+        "LOAD",
+        "PREFETCH"
+      ]
     },
     "LLC": {
       "module": "no"

@@ -1,76 +1,108 @@
 #include "student_l2c.h"
-#include "cache.h"
-
+#include "dpc_api.h"
 #include <algorithm>
-#include <cstdlib>
+#include <iostream>
 
-void student_l2c::prefetcher_initialize() {}
-
-uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr, champsim::address ip,
-                                               uint8_t cache_hit, bool useful_prefetch,
-                                               access_type type, uint32_t metadata_in)
-{
-  (void)cache_hit;
-  (void)useful_prefetch;
-  (void)type;
-
-  const uint64_t cl_addr = addr.to<uint64_t>() >> LOG2_BLOCK_SIZE;
-  const uint64_t ip_val = ip.to<uint64_t>();
-  const std::size_t idx = ip_val % kEntries;
-  const uint64_t tag = (ip_val / kEntries) & 0xffffULL;
-
-  auto& e = table_[idx];
-  if (e.valid && e.ip_tag == tag) {
-    const int64_t diff = static_cast<int64_t>(cl_addr) - static_cast<int64_t>(e.last_cl);
-    if (diff != 0 && std::abs(diff) <= 64) {
-      const int32_t d = static_cast<int32_t>(diff);
-      if (d == e.stride) {
-        if (e.conf < 3) e.conf++;
-      } else {
-        e.stride = d;
-        e.conf = 1;
-      }
-
-      if (e.conf >= 2) {
-        const uint8_t bw = get_dram_bw(); // 0..15
-        const int degree = (bw >= 12) ? 1 : (bw >= 8 ? 2 : 3);
-        const double mshr_ratio = intern_->get_mshr_occupancy_ratio();
-        for (int k = 1; k <= degree; ++k) {
-          const int64_t pf_cl = static_cast<int64_t>(cl_addr) + static_cast<int64_t>(e.stride) * k;
-          if (pf_cl <= 0) break;
-          // Stay within 4KB physical page at L2C
-          if ((static_cast<uint64_t>(pf_cl) >> (LOG2_PAGE_SIZE - LOG2_BLOCK_SIZE)) !=
-              (cl_addr >> (LOG2_PAGE_SIZE - LOG2_BLOCK_SIZE))) {
-            break;
-          }
-          const bool fill_l2 = (mshr_ratio < 0.75);
-          prefetch_line(champsim::address{static_cast<uint64_t>(pf_cl) << LOG2_BLOCK_SIZE}, fill_l2, metadata_in);
+uint32_t student_l2c::hash(uint64_t x) {
+  x ^= x >> 32; x *= 0x9e3779b97f4a7c15ULL;
+  return static_cast<uint32_t>(x ^ (x >> 33));
+}
+void student_l2c::retire(const Page& p) {
+  if (!use_footprint || !p.valid) return;
+  for (unsigned half=0; half<2; ++half) {
+    const auto& r = p.regions[half];
+    if (!r.open) continue;
+    auto& h = history[hash(r.key) % history.size()];
+    if (!h.samples || h.key != r.key) { h = {}; h.key=r.key; }
+    h.previous=h.last; h.last=static_cast<uint32_t>(p.seen >> (32*half));
+    h.samples=std::min(2,int(h.samples)+1);
+  }
+}
+uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr,champsim::address ip,
+    bool, bool, access_type type,uint32_t md) {
+  const uint64_t line=addr.to<uint64_t>() >> 6, page=line >> 6;
+  const unsigned pos=line & 63, half=pos/32, shift=32*half;
+  const uint64_t bit=uint64_t{1} << pos;
+  auto& p=pages[hash(page)%pages.size()];
+  if (type == access_type::PREFETCH) {
+    // Upper traffic cannot train demand patterns or evict a demand recorder.
+    if (p.valid && p.number==page) p.upper |= bit;
+    return md;
+  }
+  if (type!=access_type::LOAD) return md;
+  if (!p.valid || p.number!=page) {
+    retire(p); p={}; p.valid=true; p.number=page;
+  }
+  const uint64_t pc=ip.to<uint64_t>();
+  auto& r=p.regions[half];
+  if (use_footprint && !r.open) {
+    r.open=true; r.key=(uint64_t{hash(pc)} << 5) | (pos & 31);
+    const auto& h=history[hash(r.key)%history.size()];
+    if (h.key==r.key && h.samples>=2) {
+      r.both=h.last & h.previous;
+      r.either=h.last | h.previous;
+    }
+  }
+  p.seen |= bit;
+  auto& t=tracks[hash(pc)%tracks.size()];
+  uint64_t stream=0;
+  int d=0;
+  if (use_stride) {
+    if (!t.valid || t.pc!=pc || (t.line>>6)!=page) {
+      t={}; t.valid=true; t.pc=pc; t.line=line;
+    } else if (t.line!=line) {
+      d=int(pos)-int(t.line & 63);
+      if (d!=t.stride) { t.stride=d; t.count=0; t.has_head=false; }
+      t.count=std::min(3,int(t.count)+1); t.line=line;
+      if (t.count>=2)
+        for (int step=1;step<=12;++step) {
+          const int dst=int(pos)+step*d;
+          if (dst<0 || dst>=64) break;
+          if (t.has_head && (d>0 ? dst<=int(t.head&63) : dst>=int(t.head&63))) continue;
+          stream |= uint64_t{1} << dst;
         }
+    }
+  }
+  const uint64_t strong=uint64_t{r.both} << shift;
+  const uint64_t weak=uint64_t{r.either & ~r.both} << shift;
+  const uint64_t exclude=p.seen|p.issued|p.upper;
+  const bool roi=!intern_->warmup;
+  if (roi) masked+=__builtin_popcountll((stream|strong|weak)&exclude);
+  const double occ=intern_->get_mshr_occupancy_ratio();
+  if (occ>=0.75) { if (roi) ++stopped; return md; }
+  const bool roomy=occ<0.5 && get_dram_bw()<11;
+  if (roi && !roomy) ++tight;
+  const bool compatible=(static_cast<uint32_t>(p.seen>>shift) & ~r.either)==0;
+  const uint64_t fp=strong | (roomy && compatible ? weak : 0);
+  const uint64_t joint=stream & fp;
+  if (roi) {
+    proposed[0]+=__builtin_popcountll(stream & ~fp & ~exclude);
+    proposed[1]+=__builtin_popcountll(fp & ~stream & ~exclude);
+    proposed[2]+=__builtin_popcountll(joint & ~exclude);
+  }
+  unsigned slots=roomy ? 4 : 1;
+  const std::array<uint64_t,4> bands={joint,stream & ~joint,strong & ~stream,fp & ~strong & ~stream};
+  for (unsigned b=0;b<bands.size();++b) {
+    uint64_t todo=bands[b] & ~exclude;
+    while (slots && todo) {
+      const uint64_t below=(bit-1)&todo, above=todo & ~(bit|(bit-1));
+      const int lo=below ? 63-__builtin_clzll(below) : -128;
+      const int hi=above ? __builtin_ctzll(above) : 128;
+      const int dst=int(pos)-lo < hi-int(pos) ? lo : hi;
+      const uint64_t flag=uint64_t{1} << dst, target=(page<<6)+dst;
+      if (!prefetch_line(champsim::address{target<<6},true,0)) return md;
+      p.issued |= flag; todo &= ~flag; --slots;
+      if (roi) ++accepted[b<2 ? (b==0 ? 2 : 0) : 1];
+      if ((flag&stream) && (!t.has_head || (d>0 ? target>t.head : target<t.head))) {
+        t.has_head=true; t.head=target;
       }
     }
-    e.last_cl = cl_addr;
-  } else {
-    e.ip_tag = tag;
-    e.last_cl = cl_addr;
-    e.stride = 0;
-    e.conf = 0;
-    e.valid = true;
   }
-
-  return metadata_in;
+  return md;
 }
-
-uint32_t student_l2c::prefetcher_cache_fill(champsim::address addr, long set, long way,
-                                            uint8_t prefetch, champsim::address evicted_addr,
-                                            uint32_t metadata_in)
-{
-  (void)addr;
-  (void)set;
-  (void)way;
-  (void)prefetch;
-  (void)evicted_addr;
-  return metadata_in;
+void student_l2c::prefetcher_final_stats() {
+  std::cout<<"COMPASS_L2 proposed="<<proposed[0]<<","<<proposed[1]<<","<<proposed[2]
+    <<" issued="<<accepted[0]<<","<<accepted[1]<<","<<accepted[2]<<" masked="<<masked
+    <<" tight="<<tight<<" stopped="<<stopped<<'\n';
 }
-
-void student_l2c::prefetcher_cycle_operate() {}
-void student_l2c::prefetcher_final_stats() {}
+static_assert(sizeof(student_l2c)<=16384,"L2 storage");

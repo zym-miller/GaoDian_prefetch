@@ -1,13 +1,68 @@
 {
   "L1D": {
-    "tables": [],
-    "total_bytes": 0
+    "tables": [
+      {
+        "name": "timely_history",
+        "entries": 512,
+        "bits_per_entry": 56
+      },
+      {
+        "name": "heads",
+        "entries": 64,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "delta_rows",
+        "entries": 32,
+        "bits_per_entry": 424
+      },
+      {
+        "name": "inflight",
+        "entries": 16,
+        "bits_per_entry": 160
+      },
+      {
+        "name": "pc_stride_pace",
+        "entries": 64,
+        "bits_per_entry": 192
+      },
+      {
+        "name": "recent",
+        "entries": 32,
+        "bits_per_entry": 64
+      },
+      {
+        "name": "base_latency_stats_padding",
+        "entries": 1,
+        "bits_per_entry": 256
+      }
+    ],
+    "total_bytes": 7488
   },
   "L2C": {
     "tables": [
-      {"name": "ip_stride_tracker", "entries": 256, "bits_per_entry": 64}
+      {
+        "name": "page_masks_and_two_region_snapshots",
+        "entries": 64,
+        "bits_per_entry": 704
+      },
+      {
+        "name": "two_episode_history",
+        "entries": 128,
+        "bits_per_entry": 192
+      },
+      {
+        "name": "pc_stride_head",
+        "entries": 64,
+        "bits_per_entry": 256
+      },
+      {
+        "name": "base_roi_stats_padding",
+        "entries": 1,
+        "bits_per_entry": 640
+      }
     ],
-    "total_bytes": 2048
+    "total_bytes": 10832
   },
   "LLC": {
     "tables": [],
