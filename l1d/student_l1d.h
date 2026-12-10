@@ -54,6 +54,15 @@ private:
   std::array<Pending,16> pending{};
   std::array<Stream,64> streams{};
   std::array<uint64_t,32> recent{};
+  struct Receipt {
+    uint64_t token{};
+    uint32_t pc{};
+    uint16_t stamp{};
+    uint8_t state{}; // 1 pending, 2 filled; cleared on first demand
+  };
+  static_assert(sizeof(Receipt)==16);
+  std::array<Receipt,16> receipts{};
+  std::array<uint8_t,64> samples{}, late{}, extended{};
   unsigned latency = 32;
   uint64_t stream_issued{}, delta_issued{};
   uint64_t cycle() const;

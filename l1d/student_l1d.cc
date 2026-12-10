@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include "dpc_api.h"
 
 uint32_t student_l1d::hash(uint64_t x) {
   x ^= x >> 32;
@@ -62,6 +63,21 @@ uint32_t student_l1d::prefetcher_cache_operate(champsim::address addr, champsim:
   if (type != access_type::LOAD) return md;
   const uint64_t line = addr.to<uint64_t>() >> 6, now = cycle();
   const auto pc = hash(ip.to<uint64_t>());
+  auto& receipt = receipts[hash(line)%receipts.size()];
+  if (receipt.token==line+1 && receipt.state) {
+    const auto age=static_cast<uint16_t>(now-receipt.stamp);
+    const unsigned owner=receipt.pc%streams.size();
+    if (age<4096 && streams[owner].pc==receipt.pc &&
+        ((!hit && receipt.state==1) || (hit && useful && receipt.state==2))) {
+      late[owner] += !hit;
+      if (++samples[owner]==8) {
+        if (late[owner]>=5) extended[owner]=1;
+        else if (late[owner]<=2) extended[owner]=0;
+        samples[owner]=late[owner]=0;
+      }
+    }
+    receipt={};
+  }
   auto& consumed = recent[hash(line) % recent.size()];
   if (consumed == line+1) consumed = 0;
   if (!hit) {
@@ -80,15 +96,19 @@ uint32_t student_l1d::prefetcher_cache_operate(champsim::address addr, champsim:
   int offset = 0;
   bool regular = false;
   if (!s.pace || s.pc != pc || (s.last >> 6) != (line >> 6)) {
+    if (s.pc!=pc) samples[pc%64]=late[pc%64]=extended[pc%64]=0;
     s = {line,now,pc,16,0,0};
   } else if (s.last != line) {
     const int d = int(line & 63)-int(s.last & 63);
     const unsigned dt = std::clamp<uint64_t>(now-s.time,1,1024);
+    if (s.stride!=d) samples[pc%64]=late[pc%64]=extended[pc%64]=0;
     s.pace = (s.stride == d) ? (3*s.pace+dt+2)/4 : dt;
     s.conf = (s.stride == d) ? std::min(3,int(s.conf)+1) : 1;
     s.last=line; s.time=now; s.stride=d;
     regular = s.conf >= 2;
-    if (regular) offset = d*int(std::clamp((latency+s.pace-1)/s.pace,1u,4u));
+    const bool boost=extended[pc%64] && s.conf==3 &&
+        get_dram_bw()<8 && intern_->get_mshr_occupancy_ratio()<0.5;
+    if (regular) offset = d*int(std::clamp((latency+s.pace-1)/s.pace,1u,boost ? 8u : 4u));
   } else {
     regular = s.conf >= 2; // No new step to extend.
   }
@@ -101,12 +121,18 @@ uint32_t student_l1d::prefetcher_cache_operate(champsim::address addr, champsim:
           best = d.weight; offset = d.distance;
         }
   }
-  const int pos = int(line & 63)+offset;
-  if (!offset || pos < 0 || pos >= 64 || intern_->get_mshr_occupancy_ratio() >= 0.75) return md;
-  const uint64_t target = (line & ~uint64_t{63}) + unsigned(pos);
-  auto& tag = recent[hash(target) % recent.size()];
-  if (tag != target+1 && prefetch_line(champsim::address{target << 6},true,0)) {
-    tag = target+1;
+  if (!offset || intern_->get_mshr_occupancy_ratio() >= 0.75) return md;
+  const unsigned degree=regular && s.conf==3 && extended[pc%64] &&
+      get_dram_bw()<8 && intern_->get_mshr_occupancy_ratio()<0.5 ? 2 : 1;
+  for (unsigned i=0;i<degree;++i) {
+    const int pos=int(line&63)+offset+int(i)*s.stride;
+    if (pos<0 || pos>=64) break;
+    const uint64_t target=(line & ~uint64_t{63})+unsigned(pos);
+    auto& tag=recent[hash(target)%recent.size()];
+    if (tag==target+1) continue;
+    if (!prefetch_line(champsim::address{target<<6},true,0)) break;
+    tag=target+1;
+    if (regular) receipts[hash(target)%receipts.size()]={target+1,pc,static_cast<uint16_t>(now),1};
     if (!intern_->warmup) ++(regular ? stream_issued : delta_issued);
   }
   return md;
@@ -114,6 +140,8 @@ uint32_t student_l1d::prefetcher_cache_operate(champsim::address addr, champsim:
 uint32_t student_l1d::prefetcher_cache_fill(champsim::address addr,long,long,uint8_t,
     champsim::address,uint32_t md) {
   const auto line = addr.to<uint64_t>() >> 6;
+  auto& receipt=receipts[hash(line)%receipts.size()];
+  if (receipt.token==line+1 && receipt.state==1) receipt.state=2;
   auto& p = pending[hash(line) % pending.size()];
   if (p.tagged_line == line+1) {
     const auto age = cycle()-p.time;

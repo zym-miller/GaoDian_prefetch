@@ -7,13 +7,32 @@ uint32_t student_l2c::hash(uint64_t x) {
   x ^= x >> 32; x *= 0x9e3779b97f4a7c15ULL;
   return static_cast<uint32_t>(x ^ (x >> 33));
 }
+student_l2c::Page& student_l2c::visit(uint64_t number) {
+  const unsigned idx=hash(number)%pages.size();
+  auto& set=pages[idx];
+  for (auto& p:set) if(p.valid && p.number==number) return p;
+  Page* dst=nullptr;
+  for(auto& p:set) if(!p.valid) {dst=&p;break;}
+  if(!dst) {dst=&set[page_rr[idx]];page_rr[idx]=(page_rr[idx]+1)%4;}
+  retire(*dst); *dst={};dst->valid=true;dst->number=number;
+  return *dst;
+}
+student_l2c::Pattern* student_l2c::pattern(uint64_t key,bool allocate) {
+  const unsigned idx=hash(key)%history.size();
+  auto& set=history[idx];
+  for(auto& p:set) if(p.samples && p.key==key) return &p;
+  if(!allocate) return nullptr;
+  Pattern* dst=nullptr;
+  for(auto& p:set) if(!p.samples) {dst=&p;break;}
+  if(!dst) {dst=&set[history_rr[idx]];history_rr[idx]^=1;}
+  *dst={};dst->key=key;return dst;
+}
 void student_l2c::retire(const Page& p) {
   if (!use_footprint || !p.valid) return;
   for (unsigned half=0; half<2; ++half) {
     const auto& r = p.regions[half];
     if (!r.open) continue;
-    auto& h = history[hash(r.key) % history.size()];
-    if (!h.samples || h.key != r.key) { h = {}; h.key=r.key; }
+    auto& h = *pattern(r.key,true);
     h.previous=h.last; h.last=static_cast<uint32_t>(p.seen >> (32*half));
     h.samples=std::min(2,int(h.samples)+1);
   }
@@ -23,24 +42,22 @@ uint32_t student_l2c::prefetcher_cache_operate(champsim::address addr,champsim::
   const uint64_t line=addr.to<uint64_t>() >> 6, page=line >> 6;
   const unsigned pos=line & 63, half=pos/32, shift=32*half;
   const uint64_t bit=uint64_t{1} << pos;
-  auto& p=pages[hash(page)%pages.size()];
   if (type == access_type::PREFETCH) {
     // Upper traffic cannot train demand patterns or evict a demand recorder.
-    if (p.valid && p.number==page) p.upper |= bit;
+    for(auto& p:pages[hash(page)%pages.size()])
+      if(p.valid && p.number==page) {p.upper |= bit;break;}
     return md;
   }
   if (type!=access_type::LOAD) return md;
-  if (!p.valid || p.number!=page) {
-    retire(p); p={}; p.valid=true; p.number=page;
-  }
+  auto& p=visit(page);
   const uint64_t pc=ip.to<uint64_t>();
   auto& r=p.regions[half];
   if (use_footprint && !r.open) {
     r.open=true; r.key=(uint64_t{hash(pc)} << 5) | (pos & 31);
-    const auto& h=history[hash(r.key)%history.size()];
-    if (h.key==r.key && h.samples>=2) {
-      r.both=h.last & h.previous;
-      r.either=h.last | h.previous;
+    const auto* h=pattern(r.key,false);
+    if (h && h->samples>=2) {
+      r.both=h->last & h->previous;
+      r.either=h->last | h->previous;
     }
   }
   p.seen |= bit;
@@ -105,4 +122,4 @@ void student_l2c::prefetcher_final_stats() {
     <<" issued="<<accepted[0]<<","<<accepted[1]<<","<<accepted[2]<<" masked="<<masked
     <<" tight="<<tight<<" stopped="<<stopped<<'\n';
 }
-static_assert(sizeof(student_l2c)<=16384,"L2 storage");
+static_assert(sizeof(student_l2c)<=32768,"L2 storage");

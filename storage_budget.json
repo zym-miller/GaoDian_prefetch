@@ -2,53 +2,33 @@
   "L1D": {
     "tables": [
       {
-        "name": "timely_history",
-        "entries": 512,
-        "bits_per_entry": 56
-      },
-      {
-        "name": "heads",
-        "entries": 64,
-        "bits_per_entry": 8
-      },
-      {
-        "name": "delta_rows",
-        "entries": 32,
-        "bits_per_entry": 424
-      },
-      {
-        "name": "inflight",
-        "entries": 16,
-        "bits_per_entry": 160
-      },
-      {
-        "name": "pc_stride_pace",
-        "entries": 64,
-        "bits_per_entry": 192
-      },
-      {
-        "name": "recent",
-        "entries": 32,
-        "bits_per_entry": 64
-      },
-      {
-        "name": "base_latency_stats_padding",
+        "name": "baseline_including_binding_padding",
         "entries": 1,
-        "bits_per_entry": 256
+        "bits_per_entry": 59904
+      },
+      {
+        "name": "prefetch_receipts",
+        "entries": 16,
+        "bits_per_entry": 128
+      },
+      {
+        "name": "per_stream_samples_late_extended",
+        "entries": 64,
+        "bits_per_entry": 24
       }
     ],
-    "total_bytes": 7488
+    "total_bytes": 7936
   },
   "L2C": {
     "tables": [
       {
-        "name": "page_masks_and_two_region_snapshots",
-        "entries": 64,
+        "name": "four_way_activity_pages",
+        "entries": 256,
         "bits_per_entry": 704
       },
       {
-        "name": "two_episode_history",
-        "entries": 128,
+        "name": "two_way_footprint_history",
+        "entries": 256,
         "bits_per_entry": 192
       },
       {
@@ -57,12 +37,17 @@
         "bits_per_entry": 256
       },
       {
-        "name": "base_roi_stats_padding",
+        "name": "round_robin_cursors",
+        "entries": 192,
+        "bits_per_entry": 8
+      },
+      {
+        "name": "binding_stats_padding",
         "entries": 1,
         "bits_per_entry": 640
       }
     ],
-    "total_bytes": 10832
+    "total_bytes": 30992
   },
   "LLC": {
     "tables": [],

@@ -32,11 +32,15 @@ private:
     uint8_t count{};
     bool valid{}, has_head{};
   };
-  std::array<Page,64> pages{};
-  std::array<Pattern,128> history{};
+  std::array<std::array<Page,4>,64> pages{};
+  std::array<uint8_t,64> page_rr{};
+  std::array<std::array<Pattern,2>,128> history{};
+  std::array<uint8_t,128> history_rr{};
   std::array<Track,64> tracks{};
   std::array<uint64_t,3> proposed{}, accepted{}; // stride, footprint, joint
   uint64_t masked{}, tight{}, stopped{};
   static uint32_t hash(uint64_t);
+  Page& visit(uint64_t number);
+  Pattern* pattern(uint64_t key, bool allocate);
   void retire(const Page&);
 };
